@@ -237,6 +237,78 @@ its own CPU wait can affect client-side TTFT. Use a separate load-generator host
 before
 claiming a service-side latency benefit. Compare server-side TTFT when available.
 
+### Agent-controlled trial and timing association
+
+Use this after the paired comparison to show that the **agent** applies and
+restores `cpu.weight`. The runner never writes that file. Restart vLLM with
+`--enable-per-request-metrics` in its existing launch configuration, find the
+new host `VLLM::EngineCore` PID with `sudo docker top vllm -eo pid,ppid,comm,args`,
+and stop the observation-mode agent. Preserve the existing container's GPU,
+port, model, volume, and restart settings when recreating it. Then build the
+current Granite binary and run the agent in one terminal:
+
+```sh
+make build
+ENGINE_PID=REPLACE_WITH_CURRENT_HOST_ENGINE_PID
+CGROUP="/sys/fs/cgroup$(cut -d: -f3 /proc/$ENGINE_PID/cgroup)"
+cat "$CGROUP/cpu.weight"
+sudo ./bin/granite agent --pid "$ENGINE_PID" --object bpf/scheduler.o \
+  --app-url http://127.0.0.1:8000/metrics \
+  --gpu-url http://127.0.0.1:9400/metrics \
+  --cgroup "$CGROUP" --enforce \
+  > agent-trial.jsonl
+```
+
+This runs the unmodified default policy. The earlier VM observations (19–39ms
+vLLM p95 TTFT, 20–67µs mean runnable wait, GPU utilization often near 1)
+did not meet its 500ms TTFT, 5ms runnable-wait, or below-85% GPU gates. The
+runner uses stronger, bounded CPU contention to test whether those gates can
+be reached. An apply is **not guaranteed**: if the agent stays in `observe`,
+record that outcome and inspect the actual telemetry. Do not claim the agent
+automatically intervened when its gates were not met. An apply/rollback trace
+does not by itself establish a latency improvement.
+
+In another terminal, check `curl -fsS http://127.0.0.1:8081/status` for
+`"enforcement_enabled":true`, then run:
+
+```sh
+ENGINE_PID=REPLACE_WITH_CURRENT_HOST_ENGINE_PID
+sudo python3 scripts/agent_experiment.py --pid "$ENGINE_PID" \
+  --model Qwen/Qwen3-0.6B --dry-run
+sudo python3 scripts/agent_experiment.py --pid "$ENGINE_PID" \
+  --model Qwen/Qwen3-0.6B --requests 240 --concurrency 1
+```
+
+The runner defaults to eight CPU loops with Docker CPU shares set to 262144 for
+at most ten minutes. This is deliberately stronger than the earlier four-loop,
+8192-share contention. [Docker CPU shares](https://docs.docker.com/engine/containers/resource_constraints/)
+are relative weights under CPU
+contention; verify the actual stress-container `cpu.weight` and CPU use on the
+VM. The runner warms up and verifies server-side TTFT, starts bounded CPU stress,
+polls agent status and the cgroup weight twice per second, runs the load, and
+waits for restoration. Its `analysis.json` reports whether `apply` coincided
+with the boosted weight and `rollback` with the restored weight.
+`timeline.jsonl` preserves each raw observation and weight sample;
+`load/requests.jsonl` contains timestamped client and server timing. The
+`default_policy_gates` counts show whether the built-in SLO, runnable-delay,
+and GPU conditions were met, including the longest run of intervals that met
+all three. The policy needs three consecutive matching intervals to apply.
+The analysis calculates Pearson correlation between **mean runnable wait** and
+**vLLM histogram p95 TTFT** across valid five-second intervals, overall and by
+weight. It also gives per-request server TTFT p95 for requests whose weight was
+stable from start to finish. A missing or undefined correlation is reported as
+`null`; identical values or too few intervals do not support a coefficient.
+
+These are time-aligned associations, not proof that CPU delay caused a GPU
+stall. vLLM TTFT includes work outside GPU execution, the eBPF value is an
+average across the engine's threads, and DCGM utilization is a coarse device
+busy fraction. Use the randomized paired experiment's server-side TTFT and
+throughput results for the speedup estimate. Report both the paired result and
+the agent-controlled apply/rollback trace; do not present the agent trial alone
+as a causal performance comparison. If the process is interrupted, the runner
+stops its stress container but leaves weight restoration to Granite; check
+`recovery.txt` if the weight remains boosted.
+
 For Kubernetes, the following manual procedure uses the contention Job:
 
 Start one vLLM deployment using your chosen model and pinned engine version, expose

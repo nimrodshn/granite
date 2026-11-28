@@ -22,7 +22,7 @@ def request(args, request_id):
                                  {"Content-Type": "application/json"})
     start, first, previous, gaps = time.monotonic(), None, None, []
     usage, server_metrics, finish_reason, fingerprint = None, None, None, None
-    result = {"request_id": request_id}
+    result = {"request_id": request_id, "started_at_epoch": time.time()}
     try:
         with urllib.request.urlopen(req, timeout=args.timeout) as response:
             for line in response:
@@ -46,6 +46,7 @@ def request(args, request_id):
                     now = time.monotonic()
                     if first is None:
                         first = now - start
+                        result["first_content_at_epoch"] = time.time()
                     if previous is not None:
                         gaps.append(now - previous)
                     previous = now
@@ -66,6 +67,7 @@ def request(args, request_id):
     except Exception as exc:
         result["error"] = str(exc)
     result["elapsed_seconds"] = time.monotonic() - start
+    result["finished_at_epoch"] = time.time()
     return result
 
 

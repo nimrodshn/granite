@@ -42,7 +42,7 @@ func TestIntervalHistogramsAndMissingGPU(t *testing.T) {
 	}
 	count += 20
 	gpu = false
-	if o, err := s.Sample(context.Background(), now.Add(15*time.Second)); err == nil || o.Valid {
+	if o, err := s.Sample(context.Background(), now.Add(15*time.Second)); err == nil || o.Valid || o.At.IsZero() {
 		t.Fatal("missing GPU must not be treated as headroom")
 	}
 	gpu, itl = true, "vllm:time_per_output_token_seconds"
@@ -61,7 +61,7 @@ func TestIntervalHistogramsAndMissingGPU(t *testing.T) {
 	}
 	gpuValue = 40 // A percent value under the ratio name must be rejected.
 	count += 20
-	if o, err := s.Sample(context.Background(), now.Add(35*time.Second)); err == nil || o.Valid {
+	if o, err := s.Sample(context.Background(), now.Add(35*time.Second)); err == nil || o.Valid || o.At.IsZero() {
 		t.Fatalf("invalid ratio accepted: %+v, %v", o, err)
 	}
 }

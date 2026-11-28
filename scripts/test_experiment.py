@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import benchmark
 import paired_experiment
+import agent_experiment
 
 
 class FakeStream:
@@ -54,6 +55,39 @@ class ExperimentTest(unittest.TestCase):
             self.assertTrue(all(r["ttft_seconds"] >= 0 for r in records))
             self.assertTrue(all(r["finish_reason"] == "length" for r in records))
             self.assertTrue(all(r["system_fingerprint"] == "vllm-test" for r in records))
+            self.assertTrue(all(r["started_at_epoch"] <= r["first_content_at_epoch"]
+                                <= r["finished_at_epoch"] for r in records))
+
+    def test_agent_analysis_aligns_weight_and_valid_intervals(self):
+        timeline = []
+        for index, (weight, delay, ttft, action) in enumerate([
+                (100, .00002, .04, "observe"), (200, .00003, .03, "apply"),
+                (200, .00004, .025, "hold"), (100, .00005, .045, "rollback")]):
+            timeline.append({"captured_at_epoch": 100 + index * 10, "weight": weight,
+                             "report": {"observation": {"at": "t%d" % index,
+                                         "valid": True, "requests_per_second": 1.3,
+                                         "mean_runnable_delay_seconds": delay,
+                                         "ttft_p95_seconds": ttft},
+                                        "decision": {"action": action}}})
+        timeline.append({"captured_at_epoch": 132, "weight": 100,
+                         "report": timeline[-1]["report"]})
+        requests = [{"started_at_epoch": 101, "finished_at_epoch": 102,
+                     "server_ttft_seconds": .04, "ttft_seconds": .05},
+                    {"started_at_epoch": 111, "finished_at_epoch": 112,
+                     "server_ttft_seconds": .03, "ttft_seconds": .04}]
+        # A sample after each request is needed to prove that weight stayed fixed.
+        timeline.insert(1, {"captured_at_epoch": 103, "weight": 100})
+        timeline.insert(3, {"captured_at_epoch": 113, "weight": 200})
+        result = agent_experiment.analyze(timeline, requests, 100, 200)
+        self.assertTrue(result["apply_reported"])
+        self.assertTrue(result["rollback_reported"])
+        self.assertTrue(result["boost_weight_observed"])
+        self.assertTrue(result["apply_weight_verified"])
+        self.assertTrue(result["rollback_weight_verified"])
+        self.assertEqual(result["default_policy_gates"]["all_default_gates"], 0)
+        self.assertEqual(result["by_weight"]["100"]["stable_requests"], 1)
+        self.assertEqual(result["by_weight"]["200"]["stable_requests"], 1)
+        self.assertEqual(result["by_weight"]["200"]["request_server_ttft_p95_seconds"], .03)
 
     def test_weight_restoration_preserves_external_change(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -66,6 +100,23 @@ class ExperimentTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "changed externally"):
                 paired_experiment.restore_weight(path, 100, 200)
             self.assertEqual(path.read_text(), "300\n")
+
+    def test_default_gate_streak_resets_on_missing_telemetry(self):
+        timeline = []
+        for index, valid in enumerate([True, False, True, True]):
+            timeline.append({"captured_at_epoch": 100 + index * 5, "weight": 100,
+                             "report": {"observation": {
+                                 "at": "t%d" % index, "valid": valid,
+                                 "requests_per_second": 1.3 if valid else 0,
+                                 "scheduling_samples": 100,
+                                 "ttft_p95_seconds": .8,
+                                 "itl_p95_seconds": .08,
+                                 "mean_runnable_delay_seconds": .01,
+                                 "gpu_utilization": .5},
+                                 "decision": {"action": "observe"}}})
+        gates = agent_experiment.analyze(timeline, [], 100, 200)["default_policy_gates"]
+        self.assertEqual(gates["all_default_gates"], 3)
+        self.assertEqual(gates["longest_consecutive_all_gates"], 2)
 
     def test_agent_samples_must_be_valid_and_observing(self):
         with tempfile.TemporaryDirectory() as directory:
