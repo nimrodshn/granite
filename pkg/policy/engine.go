@@ -49,33 +49,33 @@ func valid(o model.Observation) bool {
 
 // Step emits apply/rollback intents. The caller must call Reset after a failed
 // application; the engine never performs host mutations itself.
-func (e *Engine) Step(o model.Observation) model.Decision {
+func (e *Engine) Step(observation model.Observation) model.Decision {
 	c := e.Config
-	if !valid(o) || o.Samples < c.MinSamples {
+	if !valid(observation) || observation.Samples < c.MinSamples {
 		e.streak = 0
 		if e.active {
-			return e.rollback(o.At, "missing telemetry; end trial")
+			return e.rollback(observation.At, "missing telemetry; end trial")
 		}
 		return model.Decision{Action: "observe", Reason: "insufficient telemetry"}
 	}
 	if e.active {
-		if o.RequestsPerSecond < e.baseline.RequestsPerSecond*(1-c.MaxThroughputRegression) ||
-			o.TTFTP95Seconds > e.baseline.TTFTP95Seconds*1.1 || o.ITLP95Seconds > e.baseline.ITLP95Seconds*1.1 {
-			return e.rollback(o.At, "latency or throughput regressed")
+		if observation.RequestsPerSecond < e.baseline.RequestsPerSecond*(1-c.MaxThroughputRegression) ||
+			observation.TTFTP95Seconds > e.baseline.TTFTP95Seconds*1.1 || observation.ITLP95Seconds > e.baseline.ITLP95Seconds*1.1 {
+			return e.rollback(observation.At, "latency or throughput regressed")
 		}
-		if !o.At.Before(e.until) {
+		if !observation.At.Before(e.until) {
 			reason := "trial expired without sufficient improvement"
-			if e.score(o) <= e.score(e.baseline)*(1-c.MinImprovement) {
+			if e.score(observation) <= e.score(e.baseline)*(1-c.MinImprovement) {
 				reason = "trial improved latency; restore baseline for bounded A/B evaluation"
 			}
-			return e.rollback(o.At, reason)
+			return e.rollback(observation.At, reason)
 		}
 		return model.Decision{Action: "hold", Reason: "evaluate bounded trial"}
 	}
-	if o.At.Before(e.cooldown) {
+	if observation.At.Before(e.cooldown) {
 		return model.Decision{Action: "observe", Reason: "cooldown"}
 	}
-	if e.score(o) <= 1 || o.RunnableDelaySeconds < c.MinDelay || o.GPUUtilization >= c.MaxGPU {
+	if e.score(observation) <= 1 || observation.RunnableDelaySeconds < c.MinDelay || observation.GPUUtilization >= c.MaxGPU {
 		e.streak = 0
 		return model.Decision{Action: "observe", Reason: "CPU bottleneck evidence not sufficient"}
 	}
@@ -83,7 +83,7 @@ func (e *Engine) Step(o model.Observation) model.Decision {
 	if e.streak < c.Consecutive {
 		return model.Decision{Action: "observe", Reason: "waiting for sustained contention"}
 	}
-	e.active, e.baseline, e.until, e.streak = true, o, o.At.Add(c.Trial), 0
+	e.active, e.baseline, e.until, e.streak = true, observation, observation.At.Add(c.Trial), 0
 	return model.Decision{Action: "apply", Reason: "sustained SLO violation, runnable delay, and GPU headroom"}
 }
 

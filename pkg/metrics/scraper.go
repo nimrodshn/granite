@@ -103,8 +103,8 @@ func quantile(h histogram, q float64) (float64, error) {
 
 // Sample requires a dedicated single-workload vLLM endpoint and a GPU endpoint
 // exposing one utilization series for that workload's GPU.
-func (s *Scraper) Sample(ctx context.Context, now time.Time) (model.Observation, error) {
-	o := model.Observation{At: now}
+func (s *Scraper) Sample(ctx context.Context, now time.Time) (*model.Observation, error) {
+	observation := &model.Observation{At: now}
 	client := s.Client
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
@@ -112,7 +112,7 @@ func (s *Scraper) Sample(ctx context.Context, now time.Time) (model.Observation,
 	app, err := fetch(ctx, client, s.VLLMURL)
 	if err != nil {
 		s.previous = nil
-		return o, err
+		return nil, err
 	}
 	names := []string{"vllm:time_to_first_token_seconds", "vllm:inter_token_latency_seconds"}
 	// Earlier vLLM releases exported the same token-level signal under this name.
@@ -124,7 +124,7 @@ func (s *Scraper) Sample(ctx context.Context, now time.Time) (model.Observation,
 		h, err := readHistogram(app[name])
 		if err != nil {
 			s.previous = nil
-			return o, fmt.Errorf("%s: %w", name, err)
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		current[name] = h
 	}
@@ -134,7 +134,7 @@ func (s *Scraper) Sample(ctx context.Context, now time.Time) (model.Observation,
 	}
 	if fCompleted == nil || fCompleted.GetType() != dto.MetricType_COUNTER || len(fCompleted.Metric) == 0 {
 		s.previous = nil
-		return o, fmt.Errorf("missing vllm:request_success_total counter")
+		return nil, fmt.Errorf("missing vllm:request_success_total counter")
 	}
 	completed := 0.0
 	for _, m := range fCompleted.Metric {
@@ -142,43 +142,43 @@ func (s *Scraper) Sample(ctx context.Context, now time.Time) (model.Observation,
 	}
 	if math.IsNaN(completed) || math.IsInf(completed, 0) || completed < 0 {
 		s.previous = nil
-		return o, fmt.Errorf("invalid completed request counter")
+		return nil, fmt.Errorf("invalid completed request counter")
 	}
 	prev, at, prevCompleted := s.previous, s.at, s.completed
 	s.previous, s.at = current, now
 	s.completed = completed
 	if prev == nil || !now.After(at) {
-		return o, fmt.Errorf("warming up histogram interval")
+		return nil, fmt.Errorf("warming up histogram interval")
 	}
 	deltas := make([]histogram, 2)
 	for i, name := range names {
 		deltas[i], err = interval(current[name], prev[name])
 		if err != nil {
-			return o, err
+			return nil, err
 		}
 	}
-	o.TTFTP95Seconds, err = quantile(deltas[0], .95)
+	observation.TTFTP95Seconds, err = quantile(deltas[0], .95)
 	if err != nil {
-		return o, err
+		return nil, err
 	}
-	o.ITLP95Seconds, err = quantile(deltas[1], .95)
+	observation.ITLP95Seconds, err = quantile(deltas[1], .95)
 	if err != nil {
-		return o, err
+		return nil, err
 	}
 	if completed < prevCompleted {
-		return o, fmt.Errorf("completed request counter reset")
+		return nil, fmt.Errorf("completed request counter reset")
 	}
-	o.RequestsPerSecond = (completed - prevCompleted) / now.Sub(at).Seconds()
+	observation.RequestsPerSecond = (completed - prevCompleted) / now.Sub(at).Seconds()
 	gpu, err := fetch(ctx, client, s.GPUURL)
 	if err != nil {
-		return o, err
+		return nil, err
 	}
-	o.GPUUtilization, err = readGPUUtilization(gpu)
+	observation.GPUUtilization, err = readGPUUtilization(gpu)
 	if err != nil {
-		return o, err
+		return nil, err
 	}
-	o.Valid = true
-	return o, nil
+	observation.Valid = true
+	return observation, nil
 }
 
 func readGPUUtilization(gpu map[string]*dto.MetricFamily) (float64, error) {

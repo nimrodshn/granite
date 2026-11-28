@@ -163,12 +163,15 @@ func (a *runtimeAgent) step(ctx context.Context, now time.Time, encoder *json.En
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	decision := a.engine.Step(observation)
+	if collectionErr != nil {
+		return fmt.Errorf("observation error: %w", collectionErr)
+	}
+	decision := a.engine.Step(*observation)
 	if err := a.enforceDecision(decision); err != nil {
 		return err
 	}
 	r := report{
-		Observation: observation,
+		Observation: *observation,
 		Decision:    decision,
 		Enforcement: a.args.enable,
 	}
@@ -193,14 +196,15 @@ func (a *runtimeAgent) checkIdentity() error {
 	return nil
 }
 
+// observe combines a set of several sources into a new observation from the vLLM and GPU metrics endpoints, and from the kernel scheduler.
 // Collection failures invalidate observations so the policy can end a trial;
 // they do not terminate the agent, which can recover on a later interval.
-func (a *runtimeAgent) observe(ctx context.Context, now time.Time) (model.Observation, error) {
+func (a *runtimeAgent) observe(ctx context.Context, now time.Time) (*model.Observation, error) {
 	scrapeCtx, cancel := context.WithTimeout(ctx, min(a.args.interval, agentScrapeTimeout))
 	defer cancel()
 	observation, scrapeErr := a.scraper.Sample(scrapeCtx, now)
 	if ctx.Err() != nil {
-		return observation, ctx.Err()
+		return nil, ctx.Err()
 	}
 	delay, count, kernelErr := a.scheduler.Sample()
 	observation.RunnableDelaySeconds, observation.Samples = delay, count
