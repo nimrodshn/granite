@@ -1,0 +1,11 @@
+# Experimental thresholds for the T4/Qwen VM. --enforce is still required.
+ttft_slo: 15ms
+itl_slo: 50ms
+min_runnable_delay: 10us
+max_gpu_utilization: 1 # Disables the headroom gate; GPU telemetry remains required.
+min_samples: 20
+consecutive_intervals: 3
+trial: 30s
+cooldown: 1m
+min_improvement: 0.05
+max_throughput_regression: 0.05

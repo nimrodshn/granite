@@ -17,7 +17,7 @@ var demoCmd = &cobra.Command{
 }
 
 func runDemo(cmd *cobra.Command, _ []string) error {
-	engine := policy.New(policy.DefaultConfig())
+	engine := policy.NewEngine(policy.DefaultPolicy)
 	start := time.Now()
 	for i := 0; i < 14; i++ {
 		o := model.Observation{At: start.Add(time.Duration(i) * 5 * time.Second), TTFTP95Seconds: .8, ITLP95Seconds: .08,

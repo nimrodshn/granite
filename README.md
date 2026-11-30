@@ -1,6 +1,6 @@
 # granite
 
-granite combines CPU scheduling delay measurments with vLLM latency on a GPU
+granite combines CPU scheduling delay measurements with vLLM latency on a GPU
 node. It measures the vLLM engine's runnable wait with eBPF, reads vLLM and DCGM
 metrics, and can briefly increase the container's cgroup CPU weight.
 
@@ -46,8 +46,7 @@ reports what it would do.
 | Path | Purpose |
 | --- | --- |
 | `cmd/`, `pkg/telemetry/`, `pkg/metrics/`, `pkg/policy/`, `pkg/enforce/` | Node agent and its measurement, decision, and weight-control code |
-| `scripts/paired_experiment.py` | Manual, alternating weight comparison for a latency estimate |
-| `scripts/agent_experiment.py` | Verify the agent itself changes and restores weight; align telemetry with TTFT |
+| `scripts/agent_experiment.py` | Exercise the agent's policy under load and record weight changes and TTFT |
 | `pkg/discovery/`, `deploy/` | Read-only Kubernetes discovery and example manifests |
 
 ## Run on a Linux GPU node
@@ -70,7 +69,7 @@ directory containing that binary on `PATH` before `make generate`.
 Start in **observation mode**; replace the PID with the current one:
 
 ```sh
-ENGINE_PID=<REPLACE_WITH_CURRENT_HOST_ENGINE_PID>
+ENGINE_PID=REPLACE_WITH_CURRENT_HOST_ENGINE_PID
 sudo ./bin/granite agent --pid "$ENGINE_PID" --object bpf/scheduler.o \
   --app-url http://127.0.0.1:8000/metrics \
   --gpu-url http://127.0.0.1:9400/metrics
@@ -99,59 +98,81 @@ sudo ./bin/granite agent --pid "$ENGINE_PID" --object bpf/scheduler.o \
   --cgroup "$CGROUP" --enforce
 ```
 
-`--enforce` does **not** change the weight immediately. The default policy first
+`--enforce` does **not** change the weight immediately. By default, the policy
 requires three consecutive valid five-second intervals with p95 TTFT above
 500 ms **or** inter-token latency above 50 ms, mean runnable wait at least 5 ms,
 at least 20 scheduler samples, and GPU utilization below 85%. It then doubles
-`cpu.weight` for a 30-second trial and restores the original
-weight on expiry, regression, or missing telemetry. A 60-second cooldown follows.
+`cpu.weight` for a 30-second trial and restores the original weight on expiry,
+regression, or missing telemetry. A 60-second cooldown follows.
 CPU weight is relative priority under contention, not a CPU reservation or a
 way around a CPU quota.
 
-On the T4/Qwen VM tested so far, TTFT was about 19–39 ms, mean runnable wait
-about 20–67 µs, and GPU utilization often near 1. Those observations did **not**
-meet the default gates, so the agent correctly stayed in `observe`. Enabling
-enforcement alone cannot demonstrate a speedup.
+### Policy configuration
+
+The [policy configuration](pkg/policy/engine.go) uses seconds for latency and
+runnable wait, fractions for GPU utilization and relative changes, and counts
+for samples and intervals. Pass a YAML file with `--config`; omitted keys keep
+their defaults, and unknown or duplicate keys cause startup to fail. Without
+`--config`, the agent uses every default below.
+
+| Field / YAML key | Default | Effect |
+| --- | ---: | --- |
+| `TTFTSLO` / `ttft_slo` | `500ms` | p95 time to first token limit. TTFT above this **or** ITL above `ITLSLO` breaches the latency target. |
+| `ITLSLO` / `itl_slo` | `50ms` | p95 inter-token latency limit. |
+| `MinDelay` / `min_runnable_delay` | `5ms` | Minimum mean CPU runnable wait per scheduler event needed before a trial. |
+| `MaxGPU` / `max_gpu_utilization` | `0.85` | GPU busy fraction must be below this value; `1` disables this gate. |
+| `MinSamples` / `min_samples` | `20` | Minimum scheduler events in an interval. Fewer samples end an active trial. |
+| `Consecutive` / `consecutive_intervals` | `3` | Number of valid intervals that must meet all evidence gates before applying weight. |
+| `Trial` / `trial` | `30s` | Duration of an applied-weight trial, checked on policy ticks. Earlier rollback is possible. |
+| `Cooldown` / `cooldown` | `1m` | Time after rollback before another trial can start. |
+| `MinImprovement` / `min_improvement` | `0.05` | A 5% reduction in the policy's latency score labels an expired trial “improved”; the weight is still restored. |
+| `MaxThroughputRegression` / `max_throughput_regression` | `0.05` | Roll back if completed-request rate drops by more than 5% versus the pre-trial observation. |
+
+`MaxGPU` is a coarse guard against changing CPU priority when the GPU appears
+busy. It measures utilization, **not GPU memory use** or proof of GPU
+saturation. A CPU delay can still matter at high utilization. The default
+`0.85` blocks an apply at or above 85%; `1` disables only this gate and still
+requires a valid GPU metric.
+
+The latency score is `max(TTFT / TTFTSLO, ITL / ITLSLO)`. The policy also rolls
+back if either latency rises more than 10% during a trial; that regression
+threshold is currently fixed in code. The pre-trial baseline is one
+observation, so a single trial is exploratory.
 
 The agent restores a weight it changed on normal shutdown and trial rollback.
 After SIGKILL or a host crash, check the weight and restore it manually if
 needed. An external change to the same weight is reported as a conflict.
 
-## Run the two experiments
+## Test the agent under load
 
 For a **server-side timing claim**, launch vLLM with
 `--enable-per-request-metrics` and keep that setting fixed in every arm. The
 [vLLM per-request metric](https://docs.vllm.ai/en/v0.34.0/features/per_request_metrics/)
 reports time from scheduling to first output token; the benchmark also records
 client-side TTFT. Restarting vLLM changes the host EngineCore PID, so restart
-Granite with the new PID. Both scripts require the local `ubuntu:latest` image
-for their bounded CPU-stress container.
+Granite with the new PID. The runner requires the local `ubuntu:latest` image
+for its bounded CPU-stress container.
 
-### 1. Estimate the effect of CPU weight
-
-Run the agent in **observation mode**. The paired runner itself alternates the
-vLLM cgroup's weight between 100 and 200 while keeping CPU contention active.
-It restores the starting weight and stops stress on normal exit or interruption.
+The [T4 experiment YAML](config/t4-experiment.yaml) records all ten policy
+fields. Stop the previous agent and start this trial configuration in one
+terminal:
 
 ```sh
 ENGINE_PID=REPLACE_WITH_CURRENT_HOST_ENGINE_PID
-python3 scripts/paired_experiment.py --pid "$ENGINE_PID" \
-  --model Qwen/Qwen3-0.6B --dry-run
-sudo python3 scripts/paired_experiment.py --pid "$ENGINE_PID" \
-  --model Qwen/Qwen3-0.6B --pairs 5 --requests 200 --concurrency 1 \
-  --require-server-metrics
+CGROUP="/sys/fs/cgroup$(cut -d: -f3 /proc/$ENGINE_PID/cgroup)"
+sudo ./bin/granite agent --pid "$ENGINE_PID" --object bpf/scheduler.o \
+  --app-url http://127.0.0.1:8000/metrics \
+  --gpu-url http://127.0.0.1:9400/metrics \
+  --cgroup "$CGROUP" --enforce --config config/t4-experiment.yaml
 ```
 
-Read `comparison.json` in the generated `experiment-results/` directory. It
-reports paired client and server p95 TTFT changes, p99, and throughput. Verify
-that all requests completed, contention remained active, and the original
-weight was restored. The load generator runs on the same host, so client TTFT
-can include its own CPU delay; prefer the server metric for the service claim.
+The YAML sets `ttft_slo: 15ms`, `min_runnable_delay: 10us`, and
+`max_gpu_utilization: 1`. These trial settings make intervention possible under
+the previously measured load; they do **not** validate the default policy's
+GPU-headroom rule. The agent reports its loaded settings in `/status`, and the
+runner saves them with the results. Restart the agent after editing the file.
 
-### 2. Check automatic intervention and timing association
-
-Stop the observation agent and restart it with `--enforce` as shown above. Then
-run the separate agent-controlled runner in another terminal:
+With the agent running in another terminal, run:
 
 ```sh
 ENGINE_PID=REPLACE_WITH_CURRENT_HOST_ENGINE_PID
@@ -161,20 +182,22 @@ sudo python3 scripts/agent_experiment.py --pid "$ENGINE_PID" \
   --model Qwen/Qwen3-0.6B --requests 240 --concurrency 1
 ```
 
-This runner **never writes `cpu.weight`**. It applies stronger CPU contention
-(eight loops, Docker CPU shares 262144, ten-minute limit) and records the
+The runner **never writes `cpu.weight`**. It applies CPU contention
+(four loops, Docker CPU shares 8192, ten-minute limit) and records the
 agent's decisions, actual weight, eBPF runnable delay, vLLM histogram TTFT,
 and per-request server TTFT. [Docker CPU shares](https://docs.docker.com/engine/containers/resource_constraints/)
 are relative weights when CPU is contended. An automatic `apply` is not
-guaranteed: `analysis.json` reports which default policy gates were met, whether
-an `apply` coincided with the boosted weight, and whether `rollback` restored
-it. `timeline.jsonl` and `load/requests.jsonl` preserve the underlying data.
+guaranteed: `analysis.json` reports the configured gates, whether an `apply`
+coincided with the boosted weight, and whether `rollback` restored it.
+`timeline.jsonl` and `load/requests.jsonl` preserve the underlying data.
 
-The analysis also correlates interval mean runnable wait with vLLM p95 TTFT.
-That is a time-aligned association, not proof that CPU delay caused a GPU stall.
-Use the paired experiment for the speedup estimate and this trace to show
-whether the **agent** made the change. If interrupted, follow the generated
-`recovery.txt` if weight or stress remains active.
+The analysis compares server-side p95 TTFT for requests observed at the original
+and boosted weights, and correlates interval mean runnable wait with vLLM p95
+TTFT. Because the policy changes weight after seeing slow intervals, this
+single adaptive run is exploratory, not a causal speedup estimate. Repeat
+independent runs with the same workload and report request counts, throughput,
+and neighboring-workload effects before claiming an improvement. If interrupted,
+follow the generated `recovery.txt` if weight or stress remains active.
 
 ## Kubernetes scaffold
 

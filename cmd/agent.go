@@ -39,14 +39,38 @@ type report struct {
 	Observation model.Observation `json:"observation"`
 	Decision    model.Decision    `json:"decision"`
 	Enforcement bool              `json:"enforcement_enabled"`
+	Thresholds  policyThresholds  `json:"thresholds"`
 	Error       string            `json:"error,omitempty"`
 }
 
+type policyThresholds struct {
+	TTFTSLOSeconds          float64 `json:"ttft_slo_seconds"`
+	ITLSLOSeconds           float64 `json:"itl_slo_seconds"`
+	MinRunnableDelaySeconds float64 `json:"min_runnable_delay_seconds"`
+	MaxGPUUtilization       float64 `json:"max_gpu_utilization"`
+	MinSamples              uint64  `json:"min_samples"`
+	ConsecutiveIntervals    int     `json:"consecutive_intervals"`
+	TrialSeconds            float64 `json:"trial_seconds"`
+	CooldownSeconds         float64 `json:"cooldown_seconds"`
+	MinImprovement          float64 `json:"min_improvement"`
+	MaxThroughputRegression float64 `json:"max_throughput_regression"`
+}
+
+func thresholdsFromPolicy(c policy.Policy) policyThresholds {
+	return policyThresholds{
+		TTFTSLOSeconds: c.TTFTSLO, ITLSLOSeconds: c.ITLSLO,
+		MinRunnableDelaySeconds: c.MinDelay, MaxGPUUtilization: c.MaxGPU,
+		MinSamples: c.MinSamples, ConsecutiveIntervals: c.Consecutive,
+		TrialSeconds: c.Trial.Seconds(), CooldownSeconds: c.Cooldown.Seconds(),
+		MinImprovement: c.MinImprovement, MaxThroughputRegression: c.MaxThroughputRegression,
+	}
+}
+
 type agentArgs struct {
-	pid                                    uint32
-	object, appURL, gpuURL, cgroup, listen string
-	enable                                 bool
-	interval                               time.Duration
+	pid                                                uint32
+	object, appURL, gpuURL, cgroup, listen, configPath string
+	enable                                             bool
+	interval                                           time.Duration
 }
 
 var agentCmdLineArgs agentArgs
@@ -61,6 +85,7 @@ func init() {
 	f.StringVar(&agentCmdLineArgs.listen, "listen", defaultAgentListen, "Agent HTTP listen address")
 	f.BoolVar(&agentCmdLineArgs.enable, "enforce", false, "Enable CPU weight enforcement (requires --cgroup)")
 	f.DurationVar(&agentCmdLineArgs.interval, "interval", defaultAgentInterval, "Telemetry and policy loop interval")
+	f.StringVar(&agentCmdLineArgs.configPath, "config", "", "Policy YAML file (defaults if omitted)")
 }
 
 func runAgent(cmd *cobra.Command, _ []string) (retErr error) {
@@ -93,19 +118,22 @@ type runtimeAgent struct {
 	reports   reportStore
 }
 
-func validateAgentArgs(args agentArgs, cfg policy.Config) error {
-	if args.pid == 0 || args.interval < minAgentInterval || cfg.TTFTSLO <= 0 || cfg.ITLSLO <= 0 {
-		return fmt.Errorf("positive --pid and SLOs, and --interval >= 1s are required")
+func validateAgentArgs(args agentArgs, policy policy.Policy) error {
+	if args.pid == 0 || args.interval < minAgentInterval {
+		return fmt.Errorf("positive --pid and --interval >= 1s are required")
 	}
 	if args.enable && (args.cgroup == "" || !filepath.IsAbs(args.cgroup)) {
 		return fmt.Errorf("--enforce requires an absolute --cgroup")
 	}
-	return nil
+	return policy.Validate()
 }
 
 func newRuntimeAgent(args agentArgs) (*runtimeAgent, error) {
-	cfg := policy.DefaultConfig()
-	if err := validateAgentArgs(args, cfg); err != nil {
+	pol, err := policy.LoadPolicy(args.configPath)
+	if err != nil {
+		return nil, fmt.Errorf("load policy config: %w", err)
+	}
+	if err := validateAgentArgs(args, pol); err != nil {
 		return nil, err
 	}
 	identity, err := processIdentity(args.pid, args.cgroup, args.enable)
@@ -119,7 +147,7 @@ func newRuntimeAgent(args agentArgs) (*runtimeAgent, error) {
 	return &runtimeAgent{
 		args: args, identity: identity, scheduler: scheduler,
 		scraper: &metrics.Scraper{VLLMURL: args.appURL, GPUURL: args.gpuURL},
-		engine:  policy.New(cfg),
+		engine:  policy.NewEngine(pol),
 		weight:  &enforce.Weight{Path: filepath.Join(args.cgroup, cpuWeightFile)},
 	}, nil
 }
@@ -171,6 +199,7 @@ func (a *runtimeAgent) step(ctx context.Context, now time.Time, encoder *json.En
 		Observation: observation,
 		Decision:    decision,
 		Enforcement: a.args.enable,
+		Thresholds:  thresholdsFromPolicy(a.engine.Policy),
 	}
 	if collectionErr != nil {
 		r.Error = collectionErr.Error()
