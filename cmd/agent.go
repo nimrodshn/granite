@@ -58,11 +58,16 @@ type policyThresholds struct {
 
 func thresholdsFromPolicy(c policy.Policy) policyThresholds {
 	return policyThresholds{
-		TTFTSLOSeconds: c.TTFTSLO, ITLSLOSeconds: c.ITLSLO,
-		MinRunnableDelaySeconds: c.MinDelay, MaxGPUUtilization: c.MaxGPU,
-		MinSamples: c.MinSamples, ConsecutiveIntervals: c.Consecutive,
-		TrialSeconds: c.Trial.Seconds(), CooldownSeconds: c.Cooldown.Seconds(),
-		MinImprovement: c.MinImprovement, MaxThroughputRegression: c.MaxThroughputRegression,
+		TTFTSLOSeconds:          c.TTFTSLO,
+		ITLSLOSeconds:           c.ITLSLO,
+		MinRunnableDelaySeconds: c.MinDelay,
+		MaxGPUUtilization:       c.MaxGPU,
+		MinSamples:              c.MinSamples,
+		ConsecutiveIntervals:    c.Consecutive,
+		TrialSeconds:            c.Trial.Seconds(),
+		CooldownSeconds:         c.Cooldown.Seconds(),
+		MinImprovement:          c.MinImprovement,
+		MaxThroughputRegression: c.MaxThroughputRegression,
 	}
 }
 

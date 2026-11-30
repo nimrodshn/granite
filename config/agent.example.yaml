@@ -1,0 +1,16 @@
+# Agent policy settings. These match the built-in defaults.
+# PID, metrics URLs, --cgroup, and --enforce remain command-line options.
+
+# Evidence required before a CPU-weight trial.
+ttft_slo: 500ms
+itl_slo: 50ms
+min_runnable_delay: 5ms
+max_gpu_utilization: 0.85
+min_samples: 20
+consecutive_intervals: 3
+
+# Trial and rollback settings.
+trial: 30s
+cooldown: 1m
+min_improvement: 0.05
+max_throughput_regression: 0.05

@@ -1,0 +1,68 @@
+{
+  "source": "User-reported analysis from experiment-results on 2026-11-30; raw request and timeline files were not copied into this repository",
+  "environment": {
+    "granite_revision": "8736790",
+    "gpu": "Tesla T4 (16 GiB)",
+    "cpu_count": 4,
+    "kernel": "6.17.0-1011-azure",
+    "vllm_version": "0.34.0",
+    "model": "Qwen/Qwen3-0.6B",
+    "vllm_dtype": "half",
+    "vllm_max_model_len": 2048
+  },
+  "workload": {
+    "requests": 240,
+    "concurrency": 1,
+    "max_tokens": 128,
+    "stress_workers": 4,
+    "stress_docker_cpu_shares": 8192
+  },
+  "policy": {
+    "ttft_slo_seconds": 0.015,
+    "itl_slo_seconds": 0.05,
+    "min_runnable_delay_seconds": 0.00001,
+    "max_gpu_utilization": 1,
+    "min_samples": 20,
+    "consecutive_intervals": 3,
+    "trial_seconds": 30,
+    "cooldown_seconds": 60,
+    "min_improvement": 0.05,
+    "max_throughput_regression": 0.2
+  },
+  "results": {
+    "apply_weight_verified": true,
+    "rollback_weight_verified": true,
+    "final_weight": 100,
+    "valid_intervals": 39,
+    "observed_server_p95_reduction_fraction": 0.42806424759972683,
+    "runnable_delay_vs_vllm_p95_ttft_pearson": 0.35922768556834345,
+    "by_weight": {
+      "100": {
+        "stable_requests": 152,
+        "valid_intervals_excluding_transitions": 24,
+        "request_server_ttft_p95_seconds": 0.021670469010132365,
+        "request_client_ttft_p95_seconds": 0.029321039997739717,
+        "mean_runnable_delay_seconds": 0.000036772010706231325
+      },
+      "200": {
+        "stable_requests": 82,
+        "valid_intervals_excluding_transitions": 11,
+        "request_server_ttft_p95_seconds": 0.012394115998176858,
+        "request_client_ttft_p95_seconds": 0.018680681008845568,
+        "mean_runnable_delay_seconds": 0.000029932735075573064
+      }
+    },
+    "trials": [
+      {
+        "apply_at_utc": "2026-11-30T11:41:27.078041375Z",
+        "rollback_at_utc": "2026-11-30T11:42:02.078040904Z",
+        "rollback_reason": "trial improved latency; restore baseline for bounded A/B evaluation"
+      },
+      {
+        "apply_at_utc": "2026-11-30T11:43:12.078040835Z",
+        "rollback_at_utc": "2026-11-30T11:43:42.078040954Z",
+        "rollback_reason": "trial expired without sufficient improvement"
+      }
+    ]
+  }
+}

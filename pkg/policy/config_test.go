@@ -71,3 +71,13 @@ func TestT4ExperimentConfigLoads(t *testing.T) {
 		t.Fatalf("unexpected T4 policy settings: %+v", cfg)
 	}
 }
+
+func TestAgentExampleMatchesDefaults(t *testing.T) {
+	settings, err := LoadPolicy("../../config/agent.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings != DefaultPolicy {
+		t.Fatalf("agent example differs from defaults: %+v", settings)
+	}
+}

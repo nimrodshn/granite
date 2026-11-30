@@ -115,6 +115,24 @@ for samples and intervals. Pass a YAML file with `--config`; omitted keys keep
 their defaults, and unknown or duplicate keys cause startup to fail. Without
 `--config`, the agent uses every default below.
 
+[config/agent.example.yaml](config/agent.example.yaml) is a complete example
+using those defaults. From the repository root, start the agent in observation
+mode with it:
+
+```sh
+ENGINE_PID=REPLACE_WITH_CURRENT_HOST_ENGINE_PID
+sudo ./bin/granite agent --pid "$ENGINE_PID" --object bpf/scheduler.o \
+  --app-url http://127.0.0.1:8000/metrics \
+  --gpu-url http://127.0.0.1:9400/metrics \
+  --config config/agent.example.yaml
+```
+
+The YAML controls the policy only. The target PID, metrics URLs, cgroup path,
+and `--enforce` are still command-line options. Edit a copy of the example for
+your workload and restart the agent to load changes. Use
+[config/t4-experiment.yaml](config/t4-experiment.yaml) for the T4 trial below;
+its lower thresholds are experimental.
+
 | Field / YAML key | Default | Effect |
 | --- | ---: | --- |
 | `TTFTSLO` / `ttft_slo` | `500ms` | p95 time to first token limit. TTFT above this **or** ITL above `ITLSLO` breaches the latency target. |
