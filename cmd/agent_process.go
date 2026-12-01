@@ -15,10 +15,6 @@ const (
 	processStartTimeIndex = 19
 )
 
-func processIdentity(pid uint32, cgroup string, enforce bool) (string, error) {
-	return processIdentityAt(procRoot, pid, cgroup, enforce)
-}
-
 func processIdentityAt(hostProc string, pid uint32, cgroup string, enforce bool) (string, error) {
 	root := filepath.Join(hostProc, strconv.FormatUint(uint64(pid), 10))
 	b, err := os.ReadFile(root + "/stat")
