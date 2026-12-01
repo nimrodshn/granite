@@ -234,6 +234,16 @@ node** at a time. The controller does not change Pod specs or cgroups; it needs
 only Pod `list` permission. Each target loads its own eBPF collection; the
 node agent defaults to `--max-targets=16` and fails closed above that limit.
 
+```mermaid
+flowchart LR
+    K[Kubernetes API] -->|labeled Running Pods| C[Granite controller]
+    C -->|targets for this node| N[Granite node agent]
+    V[vLLM metrics from Pod IP] --> N
+    D[DCGM metrics from local Service] --> N
+    B[eBPF scheduler telemetry] --> N
+    N -->|optional bounded trial| W[Pod cgroup cpu.weight]
+```
+
 1. On a Linux builder with Clang, bpftool, libbpf headers, and BTF, run
    `make generate`, then build and push the image:
 
