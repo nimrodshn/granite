@@ -1,0 +1,16 @@
+# Optional: create a local-only Service for an existing DCGM exporter DaemonSet.
+# Replace namespace and selector with values from the running exporter Pods.
+apiVersion: v1
+kind: Service
+metadata:
+  name: granite-dcgm-local
+  namespace: REPLACE_WITH_DCGM_NAMESPACE
+spec:
+  type: ClusterIP
+  internalTrafficPolicy: Local
+  selector:
+    REPLACE_WITH_EXPORTER_LABEL_KEY: REPLACE_WITH_EXPORTER_LABEL_VALUE
+  ports:
+    - name: metrics
+      port: 9400
+      targetPort: 9400

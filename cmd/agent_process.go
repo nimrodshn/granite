@@ -9,15 +9,18 @@ import (
 )
 
 const (
-	procRoot       = "/proc"
-	cgroupRoot     = "/sys/fs/cgroup"
-	cgroupV2Prefix = "0::"
+	procRoot   = "/proc"
+	cgroupRoot = "/sys/fs/cgroup"
 	// /proc/PID/stat field 22, relative to field 3 after the command name.
 	processStartTimeIndex = 19
 )
 
 func processIdentity(pid uint32, cgroup string, enforce bool) (string, error) {
-	root := procRoot + "/" + strconv.FormatUint(uint64(pid), 10)
+	return processIdentityAt(procRoot, pid, cgroup, enforce)
+}
+
+func processIdentityAt(hostProc string, pid uint32, cgroup string, enforce bool) (string, error) {
+	root := filepath.Join(hostProc, strconv.FormatUint(uint64(pid), 10))
 	b, err := os.ReadFile(root + "/stat")
 	if err != nil {
 		return "", err
@@ -36,19 +39,47 @@ func processIdentity(pid uint32, cgroup string, enforce bool) (string, error) {
 		return "", err
 	}
 	if enforce {
-		found := false
-		for _, line := range strings.Split(string(membership), "\n") {
-			if strings.HasPrefix(line, cgroupV2Prefix+"/") {
-				expected := filepath.Join(cgroupRoot, strings.TrimPrefix(line, cgroupV2Prefix))
-				if filepath.Clean(cgroup) != expected || expected == cgroupRoot {
-					return "", fmt.Errorf("--cgroup must match the target's non-root host cgroup: %s", expected)
-				}
-				found = true
-			}
+		if filepath.Clean(cgroup) == cgroupRoot {
+			return "", fmt.Errorf("cannot enforce on root cgroup")
+		}
+		found, err := processInCgroupTree(cgroup, pid)
+		if err != nil {
+			return "", err
 		}
 		if !found {
-			return "", fmt.Errorf("cgroup v2 membership required")
+			return "", fmt.Errorf("target PID %d is not in cgroup subtree %s", pid, cgroup)
 		}
 	}
 	return fields[processStartTimeIndex] + string(membership), nil
+}
+
+func processInCgroupTree(root string, pid uint32) (bool, error) {
+	want := strconv.FormatUint(uint64(pid), 10)
+	found := false
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if path == root {
+				return walkErr
+			}
+			return nil
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		procs, err := os.ReadFile(filepath.Join(path, "cgroup.procs"))
+		if err != nil {
+			if path == root {
+				return err
+			}
+			return nil
+		}
+		for _, entry := range strings.Fields(string(procs)) {
+			if entry == want {
+				found = true
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return found, err
 }

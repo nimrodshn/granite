@@ -1,5 +1,5 @@
-# Single-node experiment template: replace node hostname, TARGET_PID and URLs.
-# Build scheduler.o on Linux and install it at /opt/granite/scheduler.o first.
+# Label each GPU node granite.ai/gpu-node=true. Set GPU_METRICS_URL to a DCGM
+# Service with internalTrafficPolicy: Local. Start in observation mode.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -12,37 +12,37 @@ spec:
       labels: {app: granite-agent}
     spec:
       nodeSelector:
-        kubernetes.io/hostname: REPLACE_WITH_GPU_NODE
+        granite.ai/gpu-node: "true"
       hostPID: true
-      hostNetwork: true
-      dnsPolicy: ClusterFirstWithHostNet
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 15
+      terminationGracePeriodSeconds: 30
       containers:
         - name: agent
-          image: granite:dev
+          image: REPLACE_WITH_GRANITE_IMAGE
           args:
-            - agent
-            - --pid=$(TARGET_PID)
+            - node-agent
+            - --node=$(NODE_NAME)
+            - --controller-url=http://granite-controller:8080/targets
             - --object=/opt/granite/scheduler.o
-            - --app-url=$(VLLM_METRICS_URL)
+            - --proc-root=/host/proc
             - --gpu-url=$(GPU_METRICS_URL)
           env:
-            - {name: TARGET_PID, value: "0"} # Host engine TGID, not container PID.
-            - {name: VLLM_METRICS_URL, value: "http://127.0.0.1:8000/metrics"}
-            - {name: GPU_METRICS_URL, value: "http://127.0.0.1:9400/metrics"}
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
+            - {name: GPU_METRICS_URL, value: "http://granite-dcgm-local.REPLACE_WITH_DCGM_NAMESPACE.svc:9400/metrics"}
           securityContext:
             privileged: true
             runAsUser: 0
             readOnlyRootFilesystem: true
           resources:
             requests: {cpu: 100m, memory: 64Mi}
-            limits: {cpu: "1", memory: 256Mi}
+            limits: {memory: 256Mi}
           volumeMounts:
-            - {name: bpf-object, mountPath: /opt/granite/scheduler.o, readOnly: true}
+            - {name: host-proc, mountPath: /host/proc, readOnly: true}
             - {name: cgroup, mountPath: /sys/fs/cgroup, readOnly: true}
       volumes:
-        - name: bpf-object
-          hostPath: {path: /opt/granite/scheduler.o, type: File}
+        - name: host-proc
+          hostPath: {path: /proc, type: Directory}
         - name: cgroup
           hostPath: {path: /sys/fs/cgroup, type: Directory}

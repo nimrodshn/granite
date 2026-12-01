@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	dto "github.com/prometheus/client_model/go"
 )
 
 func TestIntervalHistogramsAndMissingGPU(t *testing.T) {
@@ -63,5 +65,25 @@ func TestIntervalHistogramsAndMissingGPU(t *testing.T) {
 	count += 20
 	if o, err := s.Sample(context.Background(), now.Add(35*time.Second)); err == nil || o.Valid || o.At.IsZero() {
 		t.Fatalf("invalid ratio accepted: %+v, %v", o, err)
+	}
+}
+
+func TestGPUUUIDSelection(t *testing.T) {
+	name, a, b := "UUID", "GPU-a", "GPU-b"
+	one, two := .2, .7
+	gauge := dto.MetricType_GAUGE
+	family := &dto.MetricFamily{Type: &gauge, Metric: []*dto.Metric{
+		{Label: []*dto.LabelPair{{Name: &name, Value: &a}}, Gauge: &dto.Gauge{Value: &one}},
+		{Label: []*dto.LabelPair{{Name: &name, Value: &b}}, Gauge: &dto.Gauge{Value: &two}},
+	}}
+	series := map[string]*dto.MetricFamily{"DCGM_FI_DEV_GPU_UTIL_RATIO": family}
+	if _, err := readGPUUtilizationForUUID(series, ""); err == nil {
+		t.Fatal("multiple GPUs without UUID must fail")
+	}
+	if got, err := readGPUUtilizationForUUID(series, b); err != nil || got != two {
+		t.Fatalf("selected utilization = %v, %v", got, err)
+	}
+	if _, err := readGPUUtilizationForUUID(series, "GPU-missing"); err == nil {
+		t.Fatal("missing GPU must fail")
 	}
 }

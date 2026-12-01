@@ -2,7 +2,7 @@
 build:
 	go build -o bin/granite .
 
-# Run on the Linux node (or a Linux builder with matching kernel BTF).
+# Run on a Linux builder with accessible kernel BTF; the output is packaged in the image.
 generate:
 	go generate ./bpf
 

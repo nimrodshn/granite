@@ -7,4 +7,5 @@ RUN CGO_ENABLED=0 go build -trimpath -o /granite .
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /granite /granite
+COPY bpf/scheduler.o /opt/granite/scheduler.o
 ENTRYPOINT ["/granite"]

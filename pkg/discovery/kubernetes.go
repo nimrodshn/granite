@@ -1,5 +1,5 @@
-// Package discovery is a read-only Kubernetes REST adapter. Runtime decisions do
-// not depend on this slow cluster-level loop or require Kubernetes API writes.
+// Package discovery is a read-only Kubernetes REST adapter. The controller
+// publishes selected Pods; node agents make runtime decisions locally.
 package discovery
 
 import (
@@ -21,6 +21,7 @@ type Workload struct {
 	UID          string   `json:"uid"`
 	Node         string   `json:"node"`
 	IP           string   `json:"ip"`
+	GPUUUID      string   `json:"gpu_uuid,omitempty"`
 	ContainerIDs []string `json:"container_ids"`
 }
 
@@ -68,9 +69,12 @@ func (c Client) Discover(ctx context.Context, selector, node string) ([]Workload
 	}
 	var list struct {
 		Items []struct {
-			Metadata struct{ Namespace, Name, UID string }
-			Spec     struct{ NodeName string }
-			Status   struct {
+			Metadata struct {
+				Namespace, Name, UID string
+				Annotations          map[string]string
+			}
+			Spec   struct{ NodeName string }
+			Status struct {
 				PodIP             string
 				ContainerStatuses []struct{ ContainerID string }
 			}
@@ -81,7 +85,7 @@ func (c Client) Discover(ctx context.Context, selector, node string) ([]Workload
 	}
 	out := make([]Workload, 0, len(list.Items))
 	for _, pod := range list.Items {
-		w := Workload{Namespace: pod.Metadata.Namespace, Name: pod.Metadata.Name, UID: pod.Metadata.UID, Node: pod.Spec.NodeName, IP: pod.Status.PodIP}
+		w := Workload{Namespace: pod.Metadata.Namespace, Name: pod.Metadata.Name, UID: pod.Metadata.UID, Node: pod.Spec.NodeName, IP: pod.Status.PodIP, GPUUUID: pod.Metadata.Annotations["granite.ai/gpu-uuid"]}
 		for _, s := range pod.Status.ContainerStatuses {
 			if s.ContainerID != "" {
 				w.ContainerIDs = append(w.ContainerIDs, s.ContainerID)

@@ -18,7 +18,7 @@ func TestAuthenticatedDiscovery(t *testing.T) {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
-		_, _ = w.Write([]byte(`{"items":[{"metadata":{"namespace":"inference","name":"engine","uid":"pod-uid"},"spec":{"nodeName":"gpu-node"},"status":{"podIP":"10.0.0.1","containerStatuses":[{"containerID":"containerd://abc"}]}}]}`))
+		_, _ = w.Write([]byte(`{"items":[{"metadata":{"namespace":"inference","name":"engine","uid":"pod-uid","annotations":{"granite.ai/gpu-uuid":"GPU-test"}},"spec":{"nodeName":"gpu-node"},"status":{"podIP":"10.0.0.1","containerStatuses":[{"containerID":"containerd://abc"}]}}]}`))
 	}))
 	defer s.Close()
 	dir := t.TempDir()
@@ -33,7 +33,7 @@ func TestAuthenticatedDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(w) != 1 || w[0].UID != "pod-uid" || w[0].Node != "gpu-node" || len(w[0].ContainerIDs) != 1 {
+	if len(w) != 1 || w[0].UID != "pod-uid" || w[0].Node != "gpu-node" || w[0].GPUUUID != "GPU-test" || len(w[0].ContainerIDs) != 1 {
 		t.Fatalf("unexpected inventory: %+v", w)
 	}
 }

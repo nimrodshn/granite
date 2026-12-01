@@ -222,10 +222,65 @@ independent runs with the same workload and report request counts, throughput,
 and neighboring-workload effects before claiming an improvement. If interrupted,
 follow the generated `recovery.txt` if weight or stress remains active.
 
-## Kubernetes scaffold
+## Kubernetes deployment
 
-`deploy/controller.yaml` runs read-only Pod discovery, and `deploy/agent.yaml`
-is an agent template that needs a real target PID, metrics URLs, node selector,
-and BPF object. The controller does not mutate Pods or choose host PIDs. The
-agent manifest mounts cgroups read-only by default; enforcement needs a writable
-mount and explicit `--cgroup` / `--enforce` arguments.
+`deploy/controller.yaml` runs a read-only controller that lists Running Pods
+with `granite.ai/engine=vllm` and serves the desired workload list at
+`/targets?node=NODE_NAME`. `deploy/agent.yaml` runs one Granite node agent on
+each labeled GPU node. It reconciles the list, finds each Pod's
+`VLLM::EngineCore` host PID and its parent Pod cgroup, and runs one telemetry and
+policy loop per target. The node agent allows at most **one CPU-weight trial per
+node** at a time. The controller does not change Pod specs or cgroups; it needs
+only Pod `list` permission. Each target loads its own eBPF collection; the
+node agent defaults to `--max-targets=16` and fails closed above that limit.
+
+1. On a Linux builder with Clang, bpftool, libbpf headers, and BTF, run
+   `make generate`, then build and push the image:
+
+   ```sh
+   docker build -t REGISTRY/granite:TAG .
+   docker push REGISTRY/granite:TAG
+   ```
+
+   The Dockerfile packages `bpf/scheduler.o` at
+   `/opt/granite/scheduler.o`, so there is no per-node object copy or build.
+   The object uses BPF CO-RE relocations against each node's BTF; verify it
+   loads on every supported node kernel. Build an image for each node CPU
+   architecture. Nodes need cgroup v2 and BTF; the node agent needs privileged
+   host access to load BPF.
+2. Label the vLLM Pod templates with `granite.ai/engine: vllm`. Label each GPU
+   node `granite.ai/gpu-node=true`. In `deploy/controller.yaml`, replace
+   `REPLACE_WITH_NAMESPACE` with the namespace where Granite runs. In both
+   manifests, replace `REPLACE_WITH_GRANITE_IMAGE` with the published image.
+   Then apply both manifests in that namespace.
+3. Point `GPU_METRICS_URL` at a DCGM exporter Service with
+   `internalTrafficPolicy: Local`, so each node agent reaches only an exporter
+   on its own node. If the NVIDIA GPU Operator manages DCGM, set
+   `dcgmExporter.service.internalTrafficPolicy: Local` through its
+   [supported configuration](https://docs.nvidia.com/datacenter/dcgm/latest/installation/install-dcgm-exporter.html).
+   Alternatively, copy `deploy/dcgm-local-service.example.yaml`, set the
+   exporter's namespace and Pod selector, and apply it as a separate Service.
+   Replace `REPLACE_WITH_DCGM_NAMESPACE` in the agent manifest. A node with no
+   local exporter has no endpoint and produces invalid GPU observations. The
+   node agent scrapes each selected vLLM Pod at `http://POD_IP:8000/metrics`.
+4. Start in observation mode and inspect controller `/targets?node=NODE_NAME`
+   and node agent logs. Each log line identifies its Pod. Idle observations
+   show `valid:false`; send requests and look for valid observations with
+   scheduling samples. If the controller inventory is unavailable, the node
+   agent stops all target loops and restores any weight it changed.
+
+To enable bounded weight trials, add `--enforce` to the node-agent args, mount
+the host cgroup volume writable, and provide a policy YAML via `--config` if
+the defaults do not fit your workload. Check the selected cgroups and measure
+neighboring Pods before drawing a performance conclusion. The node agent
+releases its one-trial lock after rollback. A failed rollback leaves the lock
+held in that process; inspect and restore the cgroup before restarting it.
+The weight is applied to the Pod cgroup because cgroup CPU weights divide CPU
+time among sibling cgroups; changing only the engine container's weight would
+not necessarily change the Pod's share against other Pods.
+
+DCGM GPU utilization is GPU-wide, including when Pods share a GPU. On nodes
+with multiple GPUs, annotate each vLLM Pod with `granite.ai/gpu-uuid: GPU-...`
+so its loop selects the matching DCGM series. The Pod UID does not reveal the
+GPU assignment, and Granite does not configure GPU sharing. A missing or
+ambiguous GPU metric invalidates that observation.

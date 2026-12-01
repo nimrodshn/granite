@@ -19,7 +19,7 @@ metadata:
 subjects:
   - kind: ServiceAccount
     name: granite-controller
-    namespace: default
+    namespace: REPLACE_WITH_NAMESPACE
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -40,8 +40,11 @@ spec:
       serviceAccountName: granite-controller
       containers:
         - name: controller
-          image: granite:dev
-          args: ["controller"]
+          image: REPLACE_WITH_GRANITE_IMAGE
+          args: ["controller", "--selector=granite.ai/engine=vllm", "--listen=:8080"]
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8080}
+            periodSeconds: 5
           resources:
             requests: {cpu: 10m, memory: 32Mi}
             limits: {cpu: 100m, memory: 128Mi}
@@ -49,3 +52,12 @@ spec:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: granite-controller
+spec:
+  selector: {app: granite-controller}
+  ports:
+    - {name: http, port: 8080, targetPort: 8080}

@@ -8,6 +8,7 @@ func New() *cobra.Command {
 	c.AddCommand(
 		demoCmd,
 		agentCmd,
+		nodeAgentCmd,
 		controllerCmd,
 	)
 	return c

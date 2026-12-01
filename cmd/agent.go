@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nimrodshn/granite/pkg/discovery"
 	"github.com/nimrodshn/granite/pkg/enforce"
 	"github.com/nimrodshn/granite/pkg/metrics"
 	"github.com/nimrodshn/granite/pkg/model"
@@ -72,10 +73,11 @@ func thresholdsFromPolicy(c policy.Policy) policyThresholds {
 }
 
 type agentArgs struct {
-	pid                                                uint32
-	object, appURL, gpuURL, cgroup, listen, configPath string
-	enable                                             bool
-	interval                                           time.Duration
+	pid                                                         uint32
+	object, appURL, gpuURL, gpuUUID, cgroup, listen, configPath string
+	podUID, hostProc                                            string
+	enable                                                      bool
+	interval                                                    time.Duration
 }
 
 var agentCmdLineArgs agentArgs
@@ -83,12 +85,15 @@ var agentCmdLineArgs agentArgs
 func init() {
 	f := agentCmd.Flags()
 	f.Uint32Var(&agentCmdLineArgs.pid, "pid", 0, "Target inference process PID")
+	f.StringVar(&agentCmdLineArgs.podUID, "pod-uid", "", "Discover one vLLM EngineCore by Kubernetes Pod UID")
+	f.StringVar(&agentCmdLineArgs.hostProc, "proc-root", procRoot, "Host procfs path (mount host /proc here in a sidecar)")
 	f.StringVar(&agentCmdLineArgs.object, "object", defaultAgentObject, "Cgroup v2 object path for this agent")
 	f.StringVar(&agentCmdLineArgs.appURL, "app-url", defaultAppMetricsURL, "Inference engine metrics URL")
 	f.StringVar(&agentCmdLineArgs.gpuURL, "gpu-url", defaultGPUMetricsURL, "GPU metrics URL")
+	f.StringVar(&agentCmdLineArgs.gpuUUID, "gpu-uuid", "", "Select a GPU utilization metric by DCGM UUID")
 	f.StringVar(&agentCmdLineArgs.cgroup, "cgroup", "", "Target inference process cgroup (absolute path)")
 	f.StringVar(&agentCmdLineArgs.listen, "listen", defaultAgentListen, "Agent HTTP listen address")
-	f.BoolVar(&agentCmdLineArgs.enable, "enforce", false, "Enable CPU weight enforcement (requires --cgroup)")
+	f.BoolVar(&agentCmdLineArgs.enable, "enforce", false, "Enable CPU weight enforcement (requires --cgroup or --pod-uid)")
 	f.DurationVar(&agentCmdLineArgs.interval, "interval", defaultAgentInterval, "Telemetry and policy loop interval")
 	f.StringVar(&agentCmdLineArgs.configPath, "config", "", "Policy YAML file (defaults if omitted)")
 }
@@ -97,7 +102,15 @@ func runAgent(cmd *cobra.Command, _ []string) (retErr error) {
 	if cmd.Context().Err() != nil {
 		return nil
 	}
-	agent, err := newRuntimeAgent(agentCmdLineArgs)
+	if agentCmdLineArgs.podUID != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "granite waiting for EngineCore in Pod %s\n", agentCmdLineArgs.podUID)
+	}
+	args, err := resolveAgentTarget(cmd.Context(), agentCmdLineArgs)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "granite target pid=%d cgroup=%s\n", args.pid, args.cgroup)
+	agent, err := newRuntimeAgent(args)
 	if err != nil {
 		return err
 	}
@@ -114,23 +127,58 @@ func runAgent(cmd *cobra.Command, _ []string) (retErr error) {
 // runtimeAgent owns node-local resources and policy state for one target process.
 // Its policy loop is sequential; only the HTTP report store is shared.
 type runtimeAgent struct {
-	args      agentArgs
-	identity  string
-	scheduler *telemetry.Scheduler
-	scraper   *metrics.Scraper
-	engine    *policy.Engine
-	weight    *enforce.Weight
-	reports   reportStore
+	args         agentArgs
+	identity     string
+	scheduler    *telemetry.Scheduler
+	scraper      *metrics.Scraper
+	engine       *policy.Engine
+	weight       *enforce.Weight
+	reports      reportStore
+	claimTrial   func() bool
+	releaseTrial func()
 }
 
 func validateAgentArgs(args agentArgs, policy policy.Policy) error {
-	if args.pid == 0 || args.interval < minAgentInterval {
-		return fmt.Errorf("positive --pid and --interval >= 1s are required")
+	if args.interval < minAgentInterval {
+		return fmt.Errorf("--interval must be >= 1s")
+	}
+	if args.podUID == "" && args.pid == 0 {
+		return fmt.Errorf("positive --pid or --pod-uid is required")
+	}
+	if !filepath.IsAbs(args.hostProc) {
+		return fmt.Errorf("--proc-root must be absolute")
 	}
 	if args.enable && (args.cgroup == "" || !filepath.IsAbs(args.cgroup)) {
 		return fmt.Errorf("--enforce requires an absolute --cgroup")
 	}
 	return policy.Validate()
+}
+
+func resolveAgentTarget(ctx context.Context, args agentArgs) (agentArgs, error) {
+	if args.podUID == "" {
+		return args, nil
+	}
+	if args.pid != 0 || args.cgroup != "" {
+		return args, fmt.Errorf("--pod-uid cannot be combined with --pid or --cgroup")
+	}
+	if !filepath.IsAbs(args.hostProc) {
+		return args, fmt.Errorf("--proc-root must be absolute")
+	}
+	for {
+		target, err := discovery.FindEngineCore(args.hostProc, cgroupRoot, args.podUID)
+		if err == nil {
+			args.pid, args.cgroup = target.PID, target.Cgroup
+			return args, nil
+		}
+		if !errors.Is(err, discovery.ErrEngineCoreNotFound) {
+			return args, err
+		}
+		select {
+		case <-ctx.Done():
+			return args, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func newRuntimeAgent(args agentArgs) (*runtimeAgent, error) {
@@ -141,7 +189,7 @@ func newRuntimeAgent(args agentArgs) (*runtimeAgent, error) {
 	if err := validateAgentArgs(args, pol); err != nil {
 		return nil, err
 	}
-	identity, err := processIdentity(args.pid, args.cgroup, args.enable)
+	identity, err := processIdentityAt(args.hostProc, args.pid, args.cgroup, args.enable)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get process identity: %w", err)
 	}
@@ -151,7 +199,7 @@ func newRuntimeAgent(args agentArgs) (*runtimeAgent, error) {
 	}
 	return &runtimeAgent{
 		args: args, identity: identity, scheduler: scheduler,
-		scraper: &metrics.Scraper{VLLMURL: args.appURL, GPUURL: args.gpuURL},
+		scraper: &metrics.Scraper{VLLMURL: args.appURL, GPUURL: args.gpuURL, GPUUUID: args.gpuUUID},
 		engine:  policy.NewEngine(pol),
 		weight:  &enforce.Weight{Path: filepath.Join(args.cgroup, cpuWeightFile)},
 	}, nil
@@ -163,6 +211,9 @@ func (a *runtimeAgent) close() error {
 	defer a.scheduler.Close()
 	if err := a.weight.Rollback(); err != nil {
 		return fmt.Errorf("restore cpu.weight during cleanup: %w", err)
+	}
+	if a.releaseTrial != nil {
+		a.releaseTrial()
 	}
 	return nil
 }
@@ -197,7 +248,14 @@ func (a *runtimeAgent) step(ctx context.Context, now time.Time, encoder *json.En
 		return ctx.Err()
 	}
 	decision := a.engine.Step(observation)
+	if decision.Action == "apply" && a.args.enable && a.claimTrial != nil && !a.claimTrial() {
+		a.engine.Reset(now)
+		decision = model.Decision{Action: "observe", Reason: "another Pod owns the node CPU weight trial"}
+	}
 	if err := a.enforceDecision(decision); err != nil {
+		if decision.Action == "apply" && a.releaseTrial != nil {
+			a.releaseTrial()
+		}
 		return err
 	}
 	r := report{
@@ -217,7 +275,7 @@ func (a *runtimeAgent) step(ctx context.Context, now time.Time, encoder *json.En
 }
 
 func (a *runtimeAgent) checkIdentity() error {
-	current, err := processIdentity(a.args.pid, a.args.cgroup, a.args.enable)
+	current, err := processIdentityAt(a.args.hostProc, a.args.pid, a.args.cgroup, a.args.enable)
 	if err != nil {
 		return fmt.Errorf("check target process identity: %w", err)
 	}
@@ -254,6 +312,9 @@ func (a *runtimeAgent) enforceDecision(d model.Decision) error {
 	case "rollback":
 		if err := a.weight.Rollback(); err != nil {
 			return fmt.Errorf("restore cpu.weight: %w", err)
+		}
+		if a.releaseTrial != nil {
+			a.releaseTrial()
 		}
 	}
 	return nil

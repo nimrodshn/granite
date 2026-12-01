@@ -21,11 +21,11 @@ type histogram struct {
 }
 
 type Scraper struct {
-	VLLMURL, GPUURL string
-	Client          *http.Client
-	previous        map[string]histogram
-	completed       float64
-	at              time.Time
+	VLLMURL, GPUURL, GPUUUID string
+	Client                   *http.Client
+	previous                 map[string]histogram
+	completed                float64
+	at                       time.Time
 }
 
 func fetch(ctx context.Context, client *http.Client, url string) (map[string]*dto.MetricFamily, error) {
@@ -174,7 +174,7 @@ func (s *Scraper) Sample(ctx context.Context, now time.Time) (model.Observation,
 	if err != nil {
 		return observation, err
 	}
-	observation.GPUUtilization, err = readGPUUtilization(gpu)
+	observation.GPUUtilization, err = readGPUUtilizationForUUID(gpu, s.GPUUUID)
 	if err != nil {
 		return observation, err
 	}
@@ -183,16 +183,39 @@ func (s *Scraper) Sample(ctx context.Context, now time.Time) (model.Observation,
 }
 
 func readGPUUtilization(gpu map[string]*dto.MetricFamily) (float64, error) {
+	return readGPUUtilizationForUUID(gpu, "")
+}
+
+func readGPUUtilizationForUUID(gpu map[string]*dto.MetricFamily, uuid string) (float64, error) {
 	name, scale := "DCGM_FI_DEV_GPU_UTIL_RATIO", 1.0
 	f := gpu[name]
 	if f == nil {
 		name, scale = "DCGM_FI_DEV_GPU_UTIL", 100
 		f = gpu[name]
 	}
-	if f == nil || f.GetType() != dto.MetricType_GAUGE || len(f.Metric) != 1 {
-		return 0, fmt.Errorf("GPU endpoint must expose exactly one DCGM_FI_DEV_GPU_UTIL_RATIO or DCGM_FI_DEV_GPU_UTIL gauge")
+	if f == nil || f.GetType() != dto.MetricType_GAUGE {
+		return 0, fmt.Errorf("GPU endpoint must expose DCGM_FI_DEV_GPU_UTIL_RATIO or DCGM_FI_DEV_GPU_UTIL gauge")
 	}
-	utilization := f.Metric[0].GetGauge().GetValue() / scale
+	var selected *dto.Metric
+	for _, m := range f.Metric {
+		match := uuid == ""
+		for _, label := range m.Label {
+			if label.GetName() == "UUID" && label.GetValue() == uuid {
+				match = true
+			}
+		}
+		if !match {
+			continue
+		}
+		if selected != nil {
+			return 0, fmt.Errorf("GPU endpoint has multiple utilization series for UUID %q", uuid)
+		}
+		selected = m
+	}
+	if selected == nil {
+		return 0, fmt.Errorf("GPU endpoint has no utilization series for UUID %q", uuid)
+	}
+	utilization := selected.GetGauge().GetValue() / scale
 	if math.IsNaN(utilization) || math.IsInf(utilization, 0) || utilization < 0 || utilization > 1 {
 		return 0, fmt.Errorf("invalid GPU utilization")
 	}
