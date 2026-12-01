@@ -1,3 +1,8 @@
+<p align="center">
+  <img src="docs/granite.png" width="400">
+</p>
+
+
 # granite
 
 granite combines CPU scheduling delay measurements with vLLM latency on a GPU
