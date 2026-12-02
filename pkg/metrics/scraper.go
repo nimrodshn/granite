@@ -182,10 +182,6 @@ func (s *Scraper) Sample(ctx context.Context, now time.Time) (model.Observation,
 	return observation, nil
 }
 
-func readGPUUtilization(gpu map[string]*dto.MetricFamily) (float64, error) {
-	return readGPUUtilizationForUUID(gpu, "")
-}
-
 func readGPUUtilizationForUUID(gpu map[string]*dto.MetricFamily, uuid string) (float64, error) {
 	name, scale := "DCGM_FI_DEV_GPU_UTIL_RATIO", 1.0
 	f := gpu[name]

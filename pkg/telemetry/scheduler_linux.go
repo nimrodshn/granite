@@ -64,6 +64,12 @@ func Open(object string, pid uint32) (*Scheduler, error) {
 }
 
 // Sample returns the interval mean across all threads of the configured TGID.
+// Note that the samples are cumulative so that we need do accumulate
+// and subtract our previous result.
+//
+//	The scheduler tracepoint runs on the CPU handling each scheduling event.
+//
+// Granite’s eBPF program checks the task’s TGID and records a wait only when it belongs to the target vLLM engine process.
 // Per-CPU cumulative counters avoid read-and-clear races with kernel updates.
 func (s *Scheduler) Sample() (float64, uint64, error) {
 	var values []counters
