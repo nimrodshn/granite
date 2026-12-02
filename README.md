@@ -236,13 +236,36 @@ node agent defaults to `--max-targets=16` and fails closed above that limit.
 
 ```mermaid
 flowchart LR
-    K[Kubernetes API] -->|labeled Running Pods| C[Granite controller]
-    C -->|targets for this node| N[Granite node agent]
+    K[Kubernetes API] -->|Running vLLM Pods every 30s| C[Granite controller]
+    N[Granite node agent] -->|GET targets for this node every 10s| C
+    C -->|JSON target list| N
     V[vLLM metrics from Pod IP] --> N
     D[DCGM metrics from local Service] --> N
     B[eBPF scheduler telemetry] --> N
     N -->|optional bounded trial| W[Pod cgroup cpu.weight]
 ```
+
+Kubernetes deploys the agent through the DaemonSet's `nodeSelector`:
+`granite.ai/gpu-node: "true"`. It creates one agent Pod on each node with that
+label; Granite itself does not schedule those Pods. The separate
+`granite.ai/engine=vllm` label goes on vLLM Pod templates so the controller
+knows which workloads to report. The controller Deployment can run on any node.
+
+The DaemonSet injects its node's `spec.nodeName` into `NODE_NAME` and starts
+`node-agent --node=$(NODE_NAME)` with
+`--controller-url=http://granite-controller:8080/targets`. Every 10 seconds,
+the agent makes an HTTP `GET` through the controller Service in the same
+namespace, for example:
+
+```text
+GET http://granite-controller:8080/targets?node=gpu-node-1
+```
+
+The controller returns a JSON list of matching Pods on that node, including
+their UID and Pod IP. The agent uses that list to start or stop local policy
+loops. It does not query the Kubernetes API directly; only the controller has
+Pod-list permission. If the request fails or the controller returns an
+unavailable inventory, the agent stops its target loops and attempts rollback.
 
 1. On a Linux builder with Clang, bpftool, libbpf headers, and BTF, run
    `make generate`, then build and push the image:
@@ -259,7 +282,10 @@ flowchart LR
    architecture. Nodes need cgroup v2 and BTF; the node agent needs privileged
    host access to load BPF.
 2. Label the vLLM Pod templates with `granite.ai/engine: vllm`. Label each GPU
-   node `granite.ai/gpu-node=true`. In `deploy/controller.yaml`, replace
+   node with `kubectl label node GPU_NODE granite.ai/gpu-node=true`, then check
+   placement with `kubectl get nodes -l granite.ai/gpu-node=true` and
+   `kubectl -n GRANITE_NAMESPACE get pods -l app=granite-agent -o wide`.
+   In `deploy/controller.yaml`, replace
    `REPLACE_WITH_NAMESPACE` with the namespace where Granite runs. In both
    manifests, replace `REPLACE_WITH_GRANITE_IMAGE` with the published image.
    Then apply both manifests in that namespace.
