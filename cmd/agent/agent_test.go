@@ -1,4 +1,4 @@
-package cmd
+package agent
 
 import (
 	"net/http"
@@ -30,7 +30,7 @@ func TestAgentCleanupRestoresWeight(t *testing.T) {
 		}
 	}
 	assertWeight("100") // Observation mode must not change the host.
-	a.args.enable = true
+	a.enable = true
 	if err := a.enforceDecision(model.Decision{Action: "apply"}); err != nil {
 		t.Fatal(err)
 	}

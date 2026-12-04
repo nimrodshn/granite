@@ -1,4 +1,4 @@
-package cmd
+package agent
 
 import (
 	"context"
@@ -18,10 +18,17 @@ import (
 )
 
 type nodeAgentArgs struct {
-	controllerURL, node, object, hostProc, gpuURL, gpuUUID, configPath string
-	interval, policyInterval                                           time.Duration
-	appPort, maxTargets                                                int
-	enforce                                                            bool
+	controllerURL       string
+	node                string
+	object              string
+	hostProc            string
+	gpuURL              string
+	gpuUUID             string
+	configPath          string
+	interval            time.Duration
+	policyInterval      time.Duration
+	appPort, maxTargets int
+	enforce             bool
 }
 
 var nodeArgs nodeAgentArgs
@@ -31,6 +38,8 @@ var nodeAgentCmd = &cobra.Command{
 	Short: "Manage selected vLLM Pods on this GPU node",
 	RunE:  runNodeAgent,
 }
+
+func NodeCommand() *cobra.Command { return nodeAgentCmd }
 
 func init() {
 	f := nodeAgentCmd.Flags()
@@ -195,14 +204,19 @@ func (s *nodeSupervisor) runTarget(ctx context.Context, w discovery.Workload) {
 			if gpuUUID == "" {
 				gpuUUID = s.args.gpuUUID
 			}
-			args := agentArgs{
-				pid: target.PID, cgroup: target.Cgroup, object: s.args.object,
-				hostProc: s.args.hostProc, appURL: "http://" + net.JoinHostPort(w.IP, fmt.Sprint(s.args.appPort)) + "/metrics",
-				gpuURL: s.args.gpuURL, gpuUUID: gpuUUID, configPath: s.args.configPath,
-				interval: s.args.policyInterval, enable: s.args.enforce,
-			}
-			var agent *runtimeAgent
-			agent, err = newRuntimeAgent(args)
+			appURL := fmt.Sprintf("http://%s/metrics", net.JoinHostPort(w.IP, fmt.Sprint(s.args.appPort)))
+			agent, err := newRuntimeAgent(runtimeAgentOptions{
+				PID:        target.PID,
+				Object:     s.args.object,
+				AppURL:     appURL,
+				GPUURL:     s.args.gpuURL,
+				GPUUUID:    gpuUUID,
+				Cgroup:     target.Cgroup,
+				ConfigPath: s.args.configPath,
+				HostProc:   s.args.hostProc,
+				Enforce:    s.args.enforce,
+				Interval:   s.args.policyInterval,
+			})
 			if err == nil {
 				lastError = ""
 				agent.claimTrial = func() bool { return s.claimTrial(w.UID) }

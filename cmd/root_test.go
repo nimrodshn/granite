@@ -8,8 +8,8 @@ import (
 )
 
 func TestCommandsReturnValidationErrors(t *testing.T) {
-	originalAgent, originalController := agentCmdLineArgs, cmdLineArgs
-	t.Cleanup(func() { agentCmdLineArgs, cmdLineArgs = originalAgent, originalController })
+	originalController := cmdLineArgs
+	t.Cleanup(func() { cmdLineArgs = originalController })
 	for _, tc := range []struct {
 		name string
 		args []string
