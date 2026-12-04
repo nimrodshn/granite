@@ -204,7 +204,10 @@ func (s *nodeSupervisor) runTarget(ctx context.Context, w discovery.Workload) {
 			if gpuUUID == "" {
 				gpuUUID = s.args.gpuUUID
 			}
-			appURL := fmt.Sprintf("http://%s/metrics", net.JoinHostPort(w.IP, fmt.Sprint(s.args.appPort)))
+			appURL := fmt.Sprintf(
+				"http://%s/metrics",
+				net.JoinHostPort(w.IP, fmt.Sprint(s.args.appPort)),
+			)
 			agent, err := newRuntimeAgent(runtimeAgentOptions{
 				PID:        target.PID,
 				Object:     s.args.object,

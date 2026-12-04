@@ -133,6 +133,12 @@ func (a *runtimeAgent) run(ctx context.Context, serveErr <-chan error, output io
 	}
 }
 
+// step runs one telemetry and policy interval for a single target process.
+// It verifies the target identity, collects an observation, asks the policy for
+// a decision, and applies or rolls back cpu.weight when enforcement is enabled.
+// Node agents must claim the shared trial slot before applying a weight change.
+// Collection errors invalidate the observation but still produce a report;
+// identity, enforcement, and report-write errors stop the loop.
 func (a *runtimeAgent) step(ctx context.Context, now time.Time, encoder *json.Encoder) error {
 	if err := a.checkIdentity(); err != nil {
 		return err

@@ -42,11 +42,21 @@ time or per-thread tail latency. The vLLM API process may be a separate process;
 the cgroup weight affects the whole container even though eBPF measures the
 selected EngineCore process.
 
-The [agent](cmd/agent.go) combines that delay with vLLM p95 time to first token
+The [agent](cmd/agent/agent.go) combines that delay with vLLM p95 time to first token
 (TTFT), inter-token latency, completed-request rate, and DCGM GPU utilization.
 The [policy](pkg/policy/engine.go) emits `observe`, `apply`, `hold`, or `rollback`.
 The agent acts on `apply` only when started with `--enforce`; otherwise it only
 reports what it would do.
+
+Each telemetry tick calls `runtimeAgent.step` for one target. It verifies that
+the PID still identifies the same process, collects vLLM, DCGM, and eBPF data,
+then passes the observation to the policy. For an `apply` decision, a node
+agent first claims the node's single trial slot; with `--enforce`, it then
+raises the target cgroup's CPU weight. A `rollback` decision restores the
+original weight and releases the slot. Finally, the step publishes the latest
+observation, decision, thresholds, and any collection error to its report
+output. Missing metrics invalidate that interval and can end an active trial;
+failure to verify the process or change the weight stops that target's loop.
 
 | Path | Purpose |
 | --- | --- |
