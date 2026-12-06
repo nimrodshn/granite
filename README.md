@@ -2,7 +2,6 @@
   <img src="docs/granite.png" width="400">
 </p>
 
-
 # granite
 
 granite combines CPU scheduling delay measurements with vLLM latency on a GPU
@@ -42,8 +41,8 @@ time or per-thread tail latency. The vLLM API process may be a separate process;
 the cgroup weight affects the whole container even though eBPF measures the
 selected EngineCore process.
 
-The [agent](cmd/agent/agent.go) combines that delay with vLLM p95 time to first token
-(TTFT), inter-token latency, completed-request rate, and DCGM GPU utilization.
+The [agent](cmd/agent/agent.go) combines that delay with vLLM p95 time to first
+token (TTFT), inter-token latency, completed-request rate, and DCGM GPU utilization.
 The [policy](pkg/policy/engine.go) emits `observe`, `apply`, `hold`, or `rollback`.
 The agent acts on `apply` only when started with `--enforce`; otherwise it only
 reports what it would do.
@@ -64,16 +63,21 @@ failure to verify the process or change the weight stops that target's loop.
 | `scripts/agent_experiment.py` | Exercise the agent's policy under load and record weight changes and TTFT |
 | `pkg/discovery/`, `deploy/` | Read-only Kubernetes discovery and example manifests |
 
-## Run on a Linux GPU node
+## Run on a standalone Linux GPU node
 
-Use a cgroup v2 host with kernel BTF at `/sys/kernel/btf/vmlinux`, raw scheduler
-tracepoints, and permission to load BPF. Building the BPF object needs clang
-with a BPF backend, bpftool, and libbpf headers. On Ubuntu, the packages are
-typically `clang llvm bpftool libbpf-dev`. Generate the object on Linux:
+Start vLLM and DCGM exporter on the node first. vLLM must expose `/metrics` on
+port 8000 and DCGM exporter on port 9400. Use a cgroup v2 host with kernel BTF
+at `/sys/kernel/btf/vmlinux`, raw scheduler tracepoints, and permission to load
+BPF. Building the BPF object needs clang with a BPF backend, bpftool, and
+libbpf headers. On Ubuntu, the packages are typically
+`clang llvm bpftool libbpf-dev`. From the repository root on Linux, build and
+check the endpoints:
 
 ```sh
 make generate
 make build
+curl -fsS http://127.0.0.1:8000/metrics | grep '^# TYPE vllm:time_to_first_token_seconds'
+curl -fsS http://127.0.0.1:9400/metrics | grep '^DCGM_FI_DEV_GPU_UTIL'
 sudo docker top vllm -eo pid,ppid,comm,args
 ```
 
@@ -87,16 +91,17 @@ Start in **observation mode**; replace the PID with the current one:
 ENGINE_PID=REPLACE_WITH_CURRENT_HOST_ENGINE_PID
 sudo ./bin/granite agent --pid "$ENGINE_PID" --object bpf/scheduler.o \
   --app-url http://127.0.0.1:8000/metrics \
-  --gpu-url http://127.0.0.1:9400/metrics
+  --gpu-url http://127.0.0.1:9400/metrics \
+  --listen 127.0.0.1:8081
 ```
 
 The vLLM endpoint must provide the TTFT and inter-token latency histograms and
 completed-request counter. The GPU endpoint must expose exactly one
 `DCGM_FI_DEV_GPU_UTIL_RATIO` series (0–1) or `DCGM_FI_DEV_GPU_UTIL` series
 (0–100). First scrapes warm up; no-request intervals and missing metrics produce
-invalid observations. Check the latest report with
-`curl -fsS http://127.0.0.1:8081/status`. The agent also serves `/metrics` and
-`/healthz` on port 8081.
+invalid observations. Send inference requests in another shell, then check the
+latest report with `curl -fsS http://127.0.0.1:8081/status`. The agent also
+serves `/metrics` and `/healthz` on port 8081.
 
 ### Run with CPU-weight changes enabled
 
@@ -234,15 +239,16 @@ follow the generated `recovery.txt` if weight or stress remains active.
 
 ## Kubernetes deployment
 
-`deploy/controller.yaml` runs a read-only controller that lists Running Pods
-with `granite.ai/engine=vllm` and serves the desired workload list at
-`/targets?node=NODE_NAME`. `deploy/agent.yaml` runs one Granite node agent on
-each labeled GPU node. It reconciles the list, finds each Pod's
-`VLLM::EngineCore` host PID and its parent Pod cgroup, and runs one telemetry and
-policy loop per target. The node agent allows at most **one CPU-weight trial per
-node** at a time. The controller does not change Pod specs or cgroups; it needs
-only Pod `list` permission. Each target loads its own eBPF collection; the
-node agent defaults to `--max-targets=16` and fails closed above that limit.
+The [controller manifest](deploy/controller.yaml) runs a read-only controller
+that lists Running Pods with `granite.ai/engine=vllm` and serves the desired
+workload list at `/targets?node=NODE_NAME`. The [agent manifest](deploy/agent.yaml)
+runs a DaemonSet with one Granite node agent on each labeled GPU node. Each agent
+reconciles the list, finds each Pod's `VLLM::EngineCore` host PID and its parent
+Pod cgroup, and runs one telemetry and policy loop per target. The node agent
+allows at most **one CPU-weight trial per node** at a time. The controller does
+not change Pod specs or cgroups; it needs only Pod `list` permission. Each
+target loads its own eBPF collection; the node agent defaults to
+`--max-targets=16` and fails closed above that limit.
 
 ```mermaid
 flowchart LR
@@ -277,10 +283,13 @@ loops. It does not query the Kubernetes API directly; only the controller has
 Pod-list permission. If the request fails or the controller returns an
 unavailable inventory, the agent stops its target loops and attempts rollback.
 
-1. On a Linux builder with Clang, bpftool, libbpf headers, and BTF, run
-   `make generate`, then build and push the image:
+### Deploy and verify
+
+1. On a Linux builder with Clang, bpftool, libbpf headers, and BTF, generate
+   the eBPF object, then build and push the image:
 
    ```sh
+   make generate
    docker build -t REGISTRY/granite:TAG .
    docker push REGISTRY/granite:TAG
    ```
@@ -291,15 +300,20 @@ unavailable inventory, the agent stops its target loops and attempts rollback.
    loads on every supported node kernel. Build an image for each node CPU
    architecture. Nodes need cgroup v2 and BTF; the node agent needs privileged
    host access to load BPF.
-2. Label the vLLM Pod templates with `granite.ai/engine: vllm`. Label each GPU
-   node with `kubectl label node GPU_NODE granite.ai/gpu-node=true`, then check
-   placement with `kubectl get nodes -l granite.ai/gpu-node=true` and
-   `kubectl -n GRANITE_NAMESPACE get pods -l app=granite-agent -o wide`.
-   In `deploy/controller.yaml`, replace
-   `REPLACE_WITH_NAMESPACE` with the namespace where Granite runs. In both
-   manifests, replace `REPLACE_WITH_GRANITE_IMAGE` with the published image.
-   Then apply both manifests in that namespace.
-3. Point `GPU_METRICS_URL` at a DCGM exporter Service with
+
+2. Label the **vLLM Pod templates** with `granite.ai/engine: vllm` so new Pods
+   carry the label. Label each GPU node that should run an agent:
+
+   ```sh
+   kubectl label node GPU_NODE granite.ai/gpu-node=true
+   kubectl get nodes -l granite.ai/gpu-node=true
+   ```
+
+   The DaemonSet's node selector places the agent; the controller discovers
+   labeled vLLM Pods but does not deploy agents. If GPU nodes are tainted, add
+   a matching toleration to the DaemonSet.
+
+3. Point `GPU_METRICS_URL` in `deploy/agent.yaml` at a DCGM exporter Service with
    `internalTrafficPolicy: Local`, so each node agent reaches only an exporter
    on its own node. If the NVIDIA GPU Operator manages DCGM, set
    `dcgmExporter.service.internalTrafficPolicy: Local` through its
@@ -308,19 +322,47 @@ unavailable inventory, the agent stops its target loops and attempts rollback.
    exporter's namespace and Pod selector, and apply it as a separate Service.
    Replace `REPLACE_WITH_DCGM_NAMESPACE` in the agent manifest. A node with no
    local exporter has no endpoint and produces invalid GPU observations. The
-   node agent scrapes each selected vLLM Pod at `http://POD_IP:8000/metrics`.
-4. Start in observation mode and inspect controller `/targets?node=NODE_NAME`
-   and node agent logs. Each log line identifies its Pod. Idle observations
-   show `valid:false`; send requests and look for valid observations with
-   scheduling samples. If the controller inventory is unavailable, the node
-   agent stops all target loops and restores any weight it changed.
+   node agent scrapes each selected vLLM Pod at `http://POD_IP:8000/metrics`;
+   vLLM must be reachable at its Pod IP, and network policy must allow the
+   scrape. Set `--app-port` in the DaemonSet args if vLLM uses another port.
 
-To enable bounded weight trials, add `--enforce` to the node-agent args, mount
-the host cgroup volume writable, and provide a policy YAML via `--config` if
-the defaults do not fit your workload. Check the selected cgroups and measure
-neighboring Pods before drawing a performance conclusion. The node agent
-releases its one-trial lock after rollback. A failed rollback leaves the lock
-held in that process; inspect and restore the cgroup before restarting it.
+4. In `deploy/controller.yaml`, replace `REPLACE_WITH_NAMESPACE` with the
+   Granite namespace. In both manifests, replace `REPLACE_WITH_GRANITE_IMAGE`
+   with the image from step 1. Apply both manifests in the same namespace:
+
+   ```sh
+   kubectl create namespace granite
+   kubectl -n granite apply -f deploy/controller.yaml -f deploy/agent.yaml
+   kubectl -n granite rollout status deployment/granite-controller
+   kubectl -n granite rollout status daemonset/granite-agent
+   kubectl -n granite get pods -o wide
+   ```
+
+   Use `granite` for `REPLACE_WITH_NAMESPACE` in this example. The DaemonSet
+   starts without `--enforce`, so it only observes and reports decisions.
+
+5. Inspect the controller inventory and one node agent. In one shell, run
+   `kubectl -n granite port-forward svc/granite-controller 8080:8080`; in
+   another, run:
+
+   ```sh
+   curl -fsS 'http://127.0.0.1:8080/targets?node=GPU_NODE'
+   kubectl -n granite logs GRANITE_AGENT_POD -c agent --tail=50
+   ```
+
+   The inventory should contain the labeled vLLM Pods on that node. Each
+   agent log line identifies its Pod. Idle observations show `valid:false`;
+   send inference requests and look for valid observations with scheduling
+   samples. If controller inventory is unavailable, the node agent stops its
+   target loops and restores any weight it changed.
+
+To enable bounded weight trials, add `--enforce` to the node-agent args and
+change the cgroup volume mount in `deploy/agent.yaml` to `readOnly: false`. If
+the defaults do not fit your workload, mount a policy YAML file from a
+ConfigMap and add `--config=/path/to/policy.yaml`. Check the selected cgroups
+and measure neighboring Pods before drawing a performance conclusion. The node
+agent releases its one-trial lock after rollback. A failed rollback leaves the
+lock held in that process; inspect and restore the cgroup before restarting it.
 The weight is applied to the Pod cgroup because cgroup CPU weights divide CPU
 time among sibling cgroups; changing only the engine container's weight would
 not necessarily change the Pod's share against other Pods.
